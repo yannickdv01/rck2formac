@@ -7,11 +7,22 @@ struct ProjectOverview: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageHeader(
-                    eyebrow: "OFFLINE PROJECT",
+                StudioHero(
                     title: store.project.metadata.name,
-                    subtitle: "Organise a motorcycle profile and a complete calibration record before editing individual maps."
+                    subtitle: "Edit your offline calibration or connect to the motorcycle for diagnostics.",
+                    context: store.project.motorcycle.displayName,
+                    symbol: "slider.horizontal.3"
                 )
+
+                HStack {
+                    Button("Vehicle connection", systemImage: "cable.connector") {
+                        store.workspace = .transfer
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Open calibration workspace") {
+                        store.workspace = .calibration
+                    }
+                }
 
                 HStack(alignment: .top, spacing: 18) {
                     GroupBox("Project details") {
@@ -38,7 +49,7 @@ struct ProjectOverview: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                GroupBox("Detected capabilities") {
+                GroupBox("Project capabilities") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 190))], spacing: 12) {
                         ForEach(Capability.allCases, id: \.self) { capability in
                             Toggle(capability.rawValue, isOn: capabilityBinding(capability))
@@ -48,16 +59,10 @@ struct ProjectOverview: View {
                     .padding(8)
                 }
 
-                HStack {
-                    Button("Open calibration workspace") {
-                        store.workspace = .calibration
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Spacer()
-                    Button("Restore factory sample", role: .destructive) {
-                        store.restoreFactorySettings()
-                    }
+                Button("Restore factory sample", role: .destructive) {
+                    store.restoreFactorySettings()
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(28)
         }

@@ -10,6 +10,7 @@ struct ECULinkProbeReport: Sendable {
     var receivedBytes: [UInt8]
     var decodedValue: String?
     var detailRows: [ECUDetailRow] = []
+    var hasStoredFaults = false
 }
 
 struct ECUDetailRow: Identifiable, Sendable {
@@ -19,7 +20,7 @@ struct ECUDetailRow: Identifiable, Sendable {
 }
 
 enum ECULinkProbe {
-    enum Operation: Sendable {
+    enum Operation: CaseIterable, Hashable, Sendable {
         case linkCheck
         case readIdentity
         case readDetails
@@ -77,11 +78,10 @@ enum ECULinkProbe {
         }
 
         guard let response = KWP2000Frame.positiveStartResponse(in: received) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified ECU response",
-                detail: "The cable opened, but the app did not receive a valid KWP2000 Start Communication reply. \(raw)",
+                detail: "Check the connection to the motorcycle, the ignition, and the kill switch, then try the link check again.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -147,11 +147,10 @@ enum ECULinkProbe {
         guard let identityResponse = KWP2000Frame.positiveResponse(to: 0x21, in: identityBytes),
               identityResponse.payload.count >= 2,
               identityResponse.payload[1] == 0x30 else {
-            let raw = identityBytes.isEmpty ? "No bytes received." : "Received: \(identityBytes.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified identity response",
-                detail: "The ECU link opened, but no checksum-valid response to service 21, identifier 30 was found. \(raw)",
+                detail: "The ECU link opened. The identity request did not return the expected record.",
                 receivedBytes: identityBytes,
                 decodedValue: nil
             )
@@ -203,11 +202,10 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x22, in: received),
               let information = RCT2UniversalInformation(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified ECU details record",
-                detail: "The ECU link opened, but the app did not find the original program's exact 32-byte RCT2 universal-information response for identifier 62 90. \(raw)",
+                detail: "The ECU link opened. The reply did not match a supported ECU details format.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -271,11 +269,10 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x18, in: received),
               let memory = BMWEngineFaultMemory(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified engine fault-memory response",
-                detail: "The link opened, but no checksum-valid BMW BMS-KP fault record was found. \(raw)",
+                detail: "The ECU link opened. The fault-memory request did not return the expected record.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -296,11 +293,12 @@ enum ECULinkProbe {
 
         return ECULinkProbeReport(
             succeeded: true,
-            title: memory.records.isEmpty ? "No engine faults reported" : "Engine fault memory read successfully",
-            detail: "The ECU returned a checksum-valid reply to the original program's BMS-KP fault-memory request. Codes and status bytes are shown exactly as returned; the app did not clear the memory or translate unverified BMW-specific meanings.",
+            title: memory.records.isEmpty ? "No stored engine faults" : "Stored engine faults found",
+            detail: "The engine ECU returned the fault codes and status bytes shown below.",
             receivedBytes: response.encoded,
             decodedValue: nil,
-            detailRows: rows
+            detailRows: rows,
+            hasStoredFaults: !memory.records.isEmpty
         )
     }
 
@@ -337,11 +335,10 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x21, in: received),
               let settings = RCT2MiscellaneousSettings(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified current-settings record",
-                detail: "The ECU did not return one of the original program's known miscellaneous settings record sizes for identifier 6E. \(raw)",
+                detail: "The reply did not match a supported current-settings format.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -357,7 +354,7 @@ enum ECULinkProbe {
            let raw = settings.pitLimiterEngineSpeedRaw {
             rows.insert(
                 ECUDetailRow(
-                    label: "Pit limiter engine-speed limit",
+                    label: "Pit limiter engine speed",
                     value: "\(rpm.formatted()) RPM (raw \(String(format: "0x%04X", raw)))"
                 ),
                 at: 0
@@ -367,16 +364,18 @@ enum ECULinkProbe {
         if let rawSpeed = settings.pitLimiterSpeedRaw {
             rows.insert(
                 ECUDetailRow(
-                    label: "Pit limiter speed field",
-                    value: "Raw \(String(format: "0x%04X", rawSpeed)); conversion not verified"
+                    label: "Pit limiter road speed",
+                    value: "Raw \(String(format: "0x%04X", rawSpeed))"
                 ),
                 at: min(1, rows.count)
             )
         }
         return ECULinkProbeReport(
             succeeded: true,
-            title: "Current settings record read successfully",
-            detail: "The ECU returned the original program's checksum-valid read-only miscellaneous settings page. The pit-limiter engine-speed word is decoded with the original program's verified 0.25 RPM/count conversion. The adjacent speed word remains raw because this ECU's returned word does not reconcile with the original descriptor, so no unverified km/h value is shown.",
+            title: "Current settings received",
+            detail: settings.pitLimiterSpeedRaw == nil
+                ? "The ECU returned a checksum-valid settings record."
+                : "Road speed is shown as a raw value. A km/h conversion is unavailable.",
             receivedBytes: response.encoded,
             decodedValue: nil,
             detailRows: rows
@@ -448,22 +447,47 @@ enum ECULinkProbe {
     }
 }
 
+struct ECUDiagnosticResult {
+    let report: ECULinkProbeReport
+    let completedAt: Date
+}
+
 @MainActor
 final class ECULinkProbeController: ObservableObject {
-    @Published private(set) var isRunning = false
-    @Published private(set) var report: ECULinkProbeReport?
+    @Published private(set) var runningOperation: ECULinkProbe.Operation?
+    @Published private var results: [ECULinkProbe.Operation: ECUDiagnosticResult] = [:]
+    private var resultDevice: VehicleSerialDevice?
+    private let runDiagnostic: @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport
 
-    func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) {
-        guard !isRunning else { return }
-        isRunning = true
-        report = nil
+    init(runDiagnostic: @escaping @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport = ECULinkProbe.run) {
+        self.runDiagnostic = runDiagnostic
+    }
 
-        Task {
+    var isRunning: Bool { runningOperation != nil }
+
+    func result(for operation: ECULinkProbe.Operation, on device: VehicleSerialDevice?) -> ECUDiagnosticResult? {
+        guard resultDevice == device else { return nil }
+        return results[operation]
+    }
+
+    func selectDevice(_ device: VehicleSerialDevice?) {
+        guard !isRunning, resultDevice != device else { return }
+        resultDevice = device
+        results.removeAll()
+    }
+
+    @discardableResult
+    func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) -> Task<Void, Never>? {
+        guard !isRunning else { return nil }
+        selectDevice(device)
+        runningOperation = operation
+
+        return Task { [runDiagnostic] in
             let result = await Task.detached(priority: .userInitiated) {
-                ECULinkProbe.run(path: device.path, operation: operation)
+                runDiagnostic(device.path, operation)
             }.value
-            report = result
-            isRunning = false
+            results[operation] = ECUDiagnosticResult(report: result, completedAt: .now)
+            runningOperation = nil
         }
     }
 }
