@@ -448,6 +448,8 @@ enum ECULinkProbe {
 }
 
 struct ECUDiagnosticResult {
+    let operation: ECULinkProbe.Operation
+    let device: VehicleSerialDevice
     let report: ECULinkProbeReport
     let completedAt: Date
 }
@@ -455,8 +457,7 @@ struct ECUDiagnosticResult {
 @MainActor
 final class ECULinkProbeController: ObservableObject {
     @Published private(set) var runningOperation: ECULinkProbe.Operation?
-    @Published private var results: [ECULinkProbe.Operation: ECUDiagnosticResult] = [:]
-    private var resultDevice: VehicleSerialDevice?
+    @Published private var lastResult: ECUDiagnosticResult?
     private let runDiagnostic: @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport
 
     init(runDiagnostic: @escaping @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport = ECULinkProbe.run) {
@@ -466,27 +467,31 @@ final class ECULinkProbeController: ObservableObject {
     var isRunning: Bool { runningOperation != nil }
 
     func result(for operation: ECULinkProbe.Operation, on device: VehicleSerialDevice?) -> ECUDiagnosticResult? {
-        guard resultDevice == device else { return nil }
-        return results[operation]
+        guard let lastResult, lastResult.operation == operation, lastResult.device == device else { return nil }
+        return lastResult
     }
 
     func selectDevice(_ device: VehicleSerialDevice?) {
-        guard !isRunning, resultDevice != device else { return }
-        resultDevice = device
-        results.removeAll()
+        guard let lastResult, lastResult.device != device else { return }
+        invalidateResult()
+    }
+
+    func invalidateResult() {
+        lastResult = nil
     }
 
     @discardableResult
     func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) -> Task<Void, Never>? {
         guard !isRunning else { return nil }
-        selectDevice(device)
+        // Every run opens a new ECU session, and the same adapter can serve different motorcycles.
+        invalidateResult()
         runningOperation = operation
 
         return Task { [runDiagnostic] in
             let result = await Task.detached(priority: .userInitiated) {
                 runDiagnostic(device.path, operation)
             }.value
-            results[operation] = ECUDiagnosticResult(report: result, completedAt: .now)
+            lastResult = ECUDiagnosticResult(operation: operation, device: device, report: result, completedAt: .now)
             runningOperation = nil
         }
     }

@@ -37,9 +37,7 @@ struct VehicleConnectionView: View {
             .frame(maxWidth: 1_160)
             .frame(maxWidth: .infinity)
         }
-        .onAppear {
-            if !probe.isRunning { scanner.scan() }
-        }
+        .onAppear(perform: scanPorts)
         .alert(
             "Run read-only diagnostic?",
             isPresented: Binding(
@@ -57,6 +55,12 @@ struct VehicleConnectionView: View {
             let port = URL(fileURLWithPath: request.device.path).lastPathComponent
             Text("Confirm the engine is off, ignition is on, the kill switch is in RUN, and the battery is charged. The app will use port \(port).")
         }
+    }
+
+    private func scanPorts() {
+        guard !probe.isRunning else { return }
+        probe.invalidateResult()
+        scanner.scan()
     }
 
     private var cableCard: some View {
@@ -111,7 +115,7 @@ struct VehicleConnectionView: View {
 
                 VStack(alignment: .trailing, spacing: 5) {
                     Button("Scan USB ports", systemImage: "arrow.clockwise") {
-                        scanner.scan()
+                        scanPorts()
                     }
                     .disabled(probe.isRunning)
                     if let lastScan = scanner.lastScan {

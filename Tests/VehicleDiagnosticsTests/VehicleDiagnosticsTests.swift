@@ -28,10 +28,45 @@ final class VehicleDiagnosticsTests: XCTestCase {
         XCTAssertNil(scanner.selectedDevice)
     }
 
-    func testResultsAreKeptByDiagnosticAndClearedWhenTheCableChanges() async throws {
+    func testNewDiagnosticClearsPreviousResultsEvenWithTheSameCable() async throws {
         let first = cable(path: "/dev/cu.first")
         let second = cable(path: "/dev/cu.second")
-        let controller = ECULinkProbeController { path, operation in
+        let controller = testController()
+
+        let settings = try XCTUnwrap(controller.start(device: first, operation: .readSettingsSnapshot))
+        await settings.value
+        XCTAssertNotNil(controller.result(for: .readSettingsSnapshot, on: first))
+
+        // The same adapter may have been moved to a different motorcycle.
+        let link = try XCTUnwrap(controller.start(device: first, operation: .linkCheck))
+        XCTAssertEqual(controller.runningOperation, .linkCheck)
+        XCTAssertNil(controller.result(for: .readSettingsSnapshot, on: first))
+        XCTAssertNil(controller.start(device: first, operation: .readDetails))
+        await link.value
+        XCTAssertNil(controller.runningOperation)
+        XCTAssertEqual(controller.result(for: .linkCheck, on: first)?.report.title, first.path)
+        XCTAssertNil(controller.result(for: .readSettingsSnapshot, on: first))
+        XCTAssertNil(controller.result(for: .linkCheck, on: second))
+
+        controller.selectDevice(second)
+        controller.selectDevice(first)
+        XCTAssertNil(controller.result(for: .linkCheck, on: first))
+    }
+
+    func testInvalidatingResultClearsItForAnUnchangedCable() async throws {
+        let device = cable(path: "/dev/cu.first")
+        let controller = testController()
+        let run = try XCTUnwrap(controller.start(device: device, operation: .readFaultMemory))
+        await run.value
+        XCTAssertNotNil(controller.result(for: .readFaultMemory, on: device))
+
+        controller.invalidateResult()
+
+        XCTAssertNil(controller.result(for: .readFaultMemory, on: device))
+    }
+
+    private func testController() -> ECULinkProbeController {
+        ECULinkProbeController { path, operation in
             ECULinkProbeReport(
                 succeeded: true,
                 title: path,
@@ -40,22 +75,6 @@ final class VehicleDiagnosticsTests: XCTestCase {
                 decodedValue: nil
             )
         }
-
-        let link = try XCTUnwrap(controller.start(device: first, operation: .linkCheck))
-        XCTAssertEqual(controller.runningOperation, .linkCheck)
-        XCTAssertNil(controller.start(device: first, operation: .readDetails))
-        await link.value
-        XCTAssertNil(controller.runningOperation)
-
-        let settings = try XCTUnwrap(controller.start(device: first, operation: .readSettingsSnapshot))
-        await settings.value
-        XCTAssertEqual(controller.result(for: .linkCheck, on: first)?.report.title, first.path)
-        XCTAssertNotNil(controller.result(for: .readSettingsSnapshot, on: first))
-        XCTAssertNil(controller.result(for: .linkCheck, on: second))
-
-        controller.selectDevice(second)
-        controller.selectDevice(first)
-        XCTAssertNil(controller.result(for: .linkCheck, on: first))
     }
 
     private func cable(path: String) -> VehicleSerialDevice {
