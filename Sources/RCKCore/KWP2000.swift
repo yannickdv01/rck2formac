@@ -45,7 +45,7 @@ public enum HPRCKWPProfile {
     )
 
     /// The original application's read-only miscellaneous race-calibration page.
-    /// It is captured verbatim until the bike/version-specific field layout is verified.
+    /// The app keeps the full reply alongside any decoded settings.
     public static let readMiscellaneousSettings = KWP2000Frame(
         target: targetAddress,
         source: testerAddress,
@@ -54,6 +54,11 @@ public enum HPRCKWPProfile {
 }
 
 public struct KWP2000Frame: Equatable, Sendable {
+    package enum Addressing: UInt8 {
+        case physical = 0x80
+        case functional = 0xC0
+    }
+
     public var target: UInt8
     public var source: UInt8
     public var payload: [UInt8]
@@ -65,13 +70,18 @@ public struct KWP2000Frame: Equatable, Sendable {
     }
 
     public var encoded: [UInt8] {
+        encoded(addressing: .physical)
+    }
+
+    package func encoded(addressing: Addressing) -> [UInt8] {
         precondition(!payload.isEmpty && payload.count <= 255)
 
+        let format = addressing.rawValue
         var bytes: [UInt8]
         if payload.count <= 0x3F {
-            bytes = [0x80 | UInt8(payload.count), target, source]
+            bytes = [format | UInt8(payload.count), target, source]
         } else {
-            bytes = [0x80, target, source, UInt8(payload.count)]
+            bytes = [format, target, source, UInt8(payload.count)]
         }
         bytes.append(contentsOf: payload)
         bytes.append(UInt8(truncatingIfNeeded: bytes.reduce(0) { $0 + UInt16($1) }))
@@ -81,12 +91,21 @@ public struct KWP2000Frame: Equatable, Sendable {
     public var serviceIdentifier: UInt8? { payload.first }
 
     public static func decodeAll(from stream: [UInt8]) -> [KWP2000Frame] {
+        decodeAll(from: stream, formats: 0x80...0xFF)
+    }
+
+    package static func shortPhysicalFrames(in stream: [UInt8]) -> [KWP2000Frame] {
+        // ISO 14230-4 replies use physical addressing and one to seven payload bytes.
+        decodeAll(from: stream, formats: 0x81...0x87)
+    }
+
+    private static func decodeAll(from stream: [UInt8], formats: ClosedRange<UInt8>) -> [KWP2000Frame] {
         guard stream.count >= 5 else { return [] }
         var frames: [KWP2000Frame] = []
 
         for start in 0...(stream.count - 5) {
             let format = stream[start]
-            guard format & 0x80 != 0 else { continue }
+            guard formats.contains(format) else { continue }
 
             let shortLength = Int(format & 0x3F)
             let headerLength: Int
@@ -230,18 +249,17 @@ public struct BMWEngineFaultMemory: Equatable, Sendable {
 public struct RCT2MiscellaneousSettings: Equatable, Sendable {
     public static let identifier: UInt8 = 0x6E
     public static let knownRecordLengths: Set<Int> = [7, 115]
-    public static let pitLimiterEngineSpeedRange = 7...8
-    public static let pitLimiterSpeedRange = 9...10
+    public static let pitLimiterEngineSpeedRange = 5...6
 
     public var featureMask: UInt16
     public var recordBytes: [UInt8]
 
-    public var pitLimiterEngineSpeedIsAvailable: Bool {
-        featureMask & (1 << 2) != 0
+    public var shiftTorqueBuildFactor: Double? {
+        enabledWord(at: 3, featureBit: 0).map { Double($0) / 100 }
     }
 
-    public var pitLimiterSpeedIsAvailable: Bool {
-        featureMask & (1 << 3) != 0
+    public var pitLimiterEngineSpeedIsAvailable: Bool {
+        featureMask & (1 << 1) != 0
     }
 
     public var pitLimiterEngineSpeedRaw: UInt16? {
@@ -254,9 +272,12 @@ public struct RCT2MiscellaneousSettings: Equatable, Sendable {
         return Int(raw) / 4
     }
 
-    public var pitLimiterSpeedRaw: UInt16? {
-        guard pitLimiterSpeedIsAvailable else { return nil }
-        return bigEndianWord(at: Self.pitLimiterSpeedRange.lowerBound)
+    public var launchEngineSpeedRPM: Double? {
+        enabledWord(at: 7, featureBit: 2).map { Double($0) / 4 }
+    }
+
+    public var launchSpeedThresholdKPH: Double? {
+        enabledWord(at: 9, featureBit: 3).map { Double($0) / 128 }
     }
 
     public init?(response: KWP2000Frame) {
@@ -275,6 +296,11 @@ public struct RCT2MiscellaneousSettings: Equatable, Sendable {
 
         recordBytes = record
         featureMask = UInt16(record[1]) << 8 | UInt16(record[2])
+    }
+
+    private func enabledWord(at index: Int, featureBit: Int) -> UInt16? {
+        guard featureMask & (1 << featureBit) != 0 else { return nil }
+        return bigEndianWord(at: index)
     }
 
     private func bigEndianWord(at index: Int) -> UInt16? {

@@ -17,7 +17,7 @@ struct VehicleConnectionView: View {
             VStack(alignment: .leading, spacing: 18) {
                 StudioHero(
                     title: "Vehicle connection",
-                    subtitle: "Check the ECU link, read engine faults, and review the bike’s current settings.",
+                    subtitle: "Check the ECU link, read engine faults, and view current settings and live values.",
                     context: "2011 BMW S 1000 RR",
                     symbol: "cable.connector"
                 )
@@ -53,7 +53,11 @@ struct VehicleConnectionView: View {
             Button("Cancel", role: .cancel) {}
         } message: { request in
             let port = URL(fileURLWithPath: request.device.path).lastPathComponent
-            Text("Confirm the engine is off, ignition is on, the kill switch is in RUN, and the battery is charged. The app will use port \(port).")
+            if request.operation == .readLiveValues {
+                Text("Keep the bike stationary with the engine off, ignition on, and kill switch in RUN. This reads one sample via OBD-II on port \(port).")
+            } else {
+                Text("Confirm the engine is off, ignition is on, the kill switch is in RUN, and the battery is charged. The app will use port \(port).")
+            }
         }
     }
 
@@ -210,8 +214,8 @@ struct VehicleConnectionView: View {
         DisclosureGroup("Connection details") {
             VStack(alignment: .leading, spacing: 7) {
                 Text("KWP2000 · 10,400 baud · 8-N-1")
-                Text("Engine ECU address 0x12 · Tester address 0xF1")
-                    Text("Available diagnostics cover the engine ECU.")
+                Text("BMW diagnostics use ECU address 0x12 and tester address 0xF1.")
+                Text("Live values use the OBD-II fast-init session.")
                 if let identity = selectedDevice?.identity {
                     Text("USB device ID \(identity.displayValue)")
                 }
@@ -251,6 +255,10 @@ private struct DiagnosticResultView: View {
     @State private var copied = false
 
     private var report: ECULinkProbeReport { result.report }
+    private var liveCapture: String? {
+        guard result.operation == .readLiveValues else { return nil }
+        return report.liveCapture ?? [LiveValuesProbe.captureHeading, report.title, report.detail].joined(separator: "\n")
+    }
 
     private var statusSymbol: String {
         if report.hasStoredFaults { return "exclamationmark.triangle.fill" }
@@ -315,13 +323,26 @@ private struct DiagnosticResultView: View {
                 .background(.primary.opacity(0.035), in: .rect(cornerRadius: 8))
             }
 
-            if !report.receivedBytes.isEmpty {
+            if let liveCapture {
+                Button(copied ? "Copied" : "Copy live capture", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    copy(liveCapture)
+                }
+                .controlSize(.small)
+
+                DisclosureGroup("Capture details") {
+                    Text(liveCapture)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
+                }
+                .font(.callout)
+            } else if !report.receivedBytes.isEmpty {
                 DisclosureGroup("Raw reply · \(report.receivedBytes.count) bytes") {
                     VStack(alignment: .leading, spacing: 8) {
                         Button(copied ? "Copied" : "Copy raw reply", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            let pasteboard = NSPasteboard.general
-                            pasteboard.clearContents()
-                            copied = pasteboard.setString(report.receivedBytes.hexadecimalBytes, forType: .string)
+                            copy(report.receivedBytes.hexadecimalBytes)
                         }
                         .controlSize(.small)
                         Text(report.receivedBytes.hexadecimalBytes)
@@ -336,6 +357,12 @@ private struct DiagnosticResultView: View {
             }
         }
         .onChange(of: result.completedAt) { _, _ in copied = false }
+    }
+
+    private func copy(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        copied = pasteboard.setString(text, forType: .string)
     }
 
     private var status: some View {
@@ -373,6 +400,7 @@ private extension Diagnostic {
         case .readDetails: "ECU details"
         case .readFaultMemory: "Engine faults"
         case .readSettingsSnapshot: "Current settings"
+        case .readLiveValues: "Live values"
         }
     }
 
@@ -383,6 +411,7 @@ private extension Diagnostic {
         case .readDetails: "Read the VIN, record format, and ECU data version."
         case .readFaultMemory: "Check for stored engine fault codes."
         case .readSettingsSnapshot: "Read the settings snapshot, including pit-limiter values when available."
+        case .readLiveValues: "Sample coolant temperature and battery voltage at the ECU over OBD-II."
         }
     }
 
@@ -393,6 +422,7 @@ private extension Diagnostic {
         case .readDetails: "doc.text.magnifyingglass"
         case .readFaultMemory: "exclamationmark.triangle"
         case .readSettingsSnapshot: "gauge.with.dots.needle.50percent"
+        case .readLiveValues: "waveform.path"
         }
     }
 
@@ -403,6 +433,7 @@ private extension Diagnostic {
         case .readDetails: "Read ECU details"
         case .readFaultMemory: "Read engine faults"
         case .readSettingsSnapshot: "Read current settings"
+        case .readLiveValues: "Read live values"
         }
     }
 
@@ -417,6 +448,7 @@ private extension Diagnostic {
         case .readDetails: "Reading ECU details…"
         case .readFaultMemory: "Reading engine faults…"
         case .readSettingsSnapshot: "Reading current settings…"
+        case .readLiveValues: "Reading live values…"
         }
     }
 }

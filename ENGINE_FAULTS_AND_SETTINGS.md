@@ -39,9 +39,16 @@ Relevant shipped-artifact locations:
 - `0x4381F6`: request identifier `0x6E`
 - `0x437B04` through `0x437B15`: parser selects and enforces a 7- or 115-byte record, depending on the ECU data version
 
-The app captures this page and displays the verified bytes. For the 115-byte RCT2 record, it also decodes the verified pit-limiter engine-speed word at record bytes 7–8. Static inspection shows that the original program labels this item `nmax_lnc`, reads it as a big-endian unsigned 16-bit value, and applies a 0.25 RPM/count conversion. The observed `7D 00` word is therefore shown as 8,000 RPM.
+The app shows the complete verified reply and decodes these big-endian unsigned words. Offsets are zero-based, with the identifier `6E` at offset zero. Each value requires its feature bit and both bytes.
 
-The adjacent `vlim_lnc` speed word is exposed as raw data only. The observed `23 00` word does not reconcile with the original program's declared speed descriptor and range, so the app deliberately does not invent a km/h value.
+| Setting | Original field | Record bytes | Feature bit | Conversion | Captured value |
+| --- | --- | --- | --- | --- | --- |
+| Shift assistant torque build-up factor | `sass_corr` | 3–4 | 0 | Raw ÷ 100 | 0.90× |
+| Pit-lane limiter engine speed | `nmax_esstart` | 5–6 | 1 | Raw ÷ 4 RPM | 4,500 RPM |
+| Launch control engine-speed limit | `nmax_lnc` | 7–8 | 2 | Raw ÷ 4 RPM | 8,000 RPM |
+| Launch control speed threshold | `vlim_lnc` | 9–10 | 3 | Raw ÷ 128 km/h | 70 km/h |
+
+In the extracted `work/msi-en-cab/HP_Race_Calibration` executable, the read job starts parsing at record offset 3 (`0x437BBC`). It reads the shift and pit-lane words before dispatching to the launch control parser at `0x484A04`. The latter reads `nmax_lnc` followed by `vlim_lnc`. The descriptor initializers reference conversion coefficients at `0x558700` for the shift factor, `0x558520` for both RPM values, and `0x558640` for the speed threshold. The original English manual (`work/msi-en-cab/help_en`, printed pages 45 and 47) describes the launch control speed threshold and the pit-lane limiter's first-gear RPM setting.
 
 ## Service interval
 
