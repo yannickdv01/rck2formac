@@ -23,7 +23,7 @@ This is an independent technical prototype, not BMW software. It does not contai
 ## Requirements
 
 - macOS 14 or later
-- Xcode with Swift 6.2 or later, or a compatible Swift 6.2+ toolchain
+- Full Xcode with Swift 6.2 or later for building and testing
 
 ## Open and run in Xcode
 
@@ -37,18 +37,17 @@ When you close the last application window, the process now exits completely so 
 
 ## Build a reusable macOS app
 
-Double-click `Build App.command`. It compiles, ad-hoc signs, and reveals this application in Finder:
+Double-click `Build App.command`. It uses your selected Xcode installation or falls back to `/Applications/Xcode.app` when the standalone Command Line Tools are selected. The script compiles and signs the app, then reveals `dist/Race Calibration Studio.app` in Finder.
 
-`dist/Race Calibration Studio.app`
-
-You can then double-click that `.app` whenever you want to run the program. Re-running `Build App.command` updates the same bundle.
+Double-click the app to run it. Re-running `Build App.command` updates the same bundle.
 
 ## Build and test from Terminal
 
 ```sh
 cd /path/to/rck2formac
-swift test
-swift build
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun swift test
+xcrun swift build
 ```
 
 ## Project files
