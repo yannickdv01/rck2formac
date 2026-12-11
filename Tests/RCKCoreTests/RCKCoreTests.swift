@@ -284,6 +284,9 @@ final class RCKCoreTests: XCTestCase {
         XCTAssertEqual(settings.pitLimiterEngineSpeedRaw, 0x4650)
         XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, 4_500)
         XCTAssertEqual(settings.launchEngineSpeedRPM, 8_000)
+        XCTAssertEqual(RCT2MiscellaneousSettings.launchSpeedThresholdRange, 9...10)
+        XCTAssertTrue(settings.launchSpeedThresholdIsAvailable)
+        XCTAssertEqual(settings.launchSpeedThresholdRaw, 0x2300)
         XCTAssertEqual(settings.launchSpeedThresholdKPH, 70)
         XCTAssertEqual(settings.shiftTorqueBuildFactor, 0.90)
     }
@@ -298,6 +301,8 @@ final class RCKCoreTests: XCTestCase {
             XCTAssertEqual(settings.shiftTorqueBuildFactor, bit == 0 ? 0.90 : nil)
             XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, bit == 1 ? 4_500 : nil)
             XCTAssertEqual(settings.launchEngineSpeedRPM, bit == 2 ? 8_000.25 : nil)
+            XCTAssertEqual(settings.launchSpeedThresholdIsAvailable, bit == 3)
+            XCTAssertEqual(settings.launchSpeedThresholdRaw, bit == 3 ? 0x2310 : nil)
             XCTAssertEqual(settings.launchSpeedThresholdKPH, bit == 3 ? 70.125 : nil)
         }
     }

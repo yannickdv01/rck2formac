@@ -31,6 +31,12 @@ struct VehicleConnectionView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 diagnosticsCard
+                if let capture = probe.lastLiveCapture,
+                   probe.result(for: selectedDiagnostic, on: selectedDevice)?.liveCapture == nil {
+                    DiagnosticCard {
+                        LiveCaptureView(capture: capture, isArchived: true)
+                    }
+                }
                 connectionDetails
             }
             .padding(24)
@@ -178,7 +184,20 @@ struct VehicleConnectionView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .fixedSize()
-                .disabled(selectedDevice == nil || probe.isRunning)
+                .disabled(selectedDevice == nil || !probe.canStartDiagnostic)
+            }
+
+            if probe.requiresIgnitionCycle {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("The ECU did not confirm that the previous session ended.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text("Keep the engine off. Turn the ignition off, then back on before running another diagnostic.")
+                        .foregroundStyle(.secondary)
+                    Button("I cycled the ignition") {
+                        probe.confirmIgnitionCycled()
+                    }
+                }
+                .font(.callout)
             }
 
             if let running = probe.runningOperation {
@@ -255,18 +274,15 @@ private struct DiagnosticResultView: View {
     @State private var copied = false
 
     private var report: ECULinkProbeReport { result.report }
-    private var liveCapture: String? {
-        guard result.operation == .readLiveValues else { return nil }
-        return report.liveCapture ?? [LiveValuesProbe.captureHeading, report.title, report.detail].joined(separator: "\n")
-    }
+    private var needsAttention: Bool { report.hasStoredFaults || report.liveSessionStatus?.requiresRecovery == true }
 
     private var statusSymbol: String {
-        if report.hasStoredFaults { return "exclamationmark.triangle.fill" }
+        if needsAttention { return "exclamationmark.triangle.fill" }
         return report.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
     }
 
     private var statusColor: Color {
-        report.succeeded && !report.hasStoredFaults ? .green : .orange
+        report.succeeded && !needsAttention ? .green : .orange
     }
 
     var body: some View {
@@ -287,6 +303,12 @@ private struct DiagnosticResultView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let session = report.liveSessionStatus {
+                Text(session.message)
+                    .font(.caption)
+                    .foregroundStyle(session.requiresRecovery ? Color.orange : Color.secondary)
+            }
 
             if let decodedValue = report.decodedValue {
                 VStack(alignment: .leading, spacing: 3) {
@@ -323,21 +345,8 @@ private struct DiagnosticResultView: View {
                 .background(.primary.opacity(0.035), in: .rect(cornerRadius: 8))
             }
 
-            if let liveCapture {
-                Button(copied ? "Copied" : "Copy live capture", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    copy(liveCapture)
-                }
-                .controlSize(.small)
-
-                DisclosureGroup("Capture details") {
-                    Text(liveCapture)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
-                }
-                .font(.callout)
+            if let capture = result.liveCapture {
+                LiveCaptureView(capture: capture)
             } else if !report.receivedBytes.isEmpty {
                 DisclosureGroup("Raw reply · \(report.receivedBytes.count) bytes") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -389,6 +398,41 @@ private struct DiagnosticResultView: View {
         Text(row.value)
             .font(.system(.callout, design: .monospaced).weight(.medium))
             .textSelection(.enabled)
+    }
+}
+
+private struct LiveCaptureView: View {
+    let capture: ECULiveCapture
+    var isArchived = false
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isArchived {
+                Text("Previous live capture")
+                    .font(.headline)
+                Text("Captured \(capture.completedAt.formatted(date: .abbreviated, time: .standard))")
+                    .foregroundStyle(.secondary)
+            }
+
+            Button(copied ? "Copied" : "Copy live capture", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                copied = pasteboard.setString(capture.text, forType: .string)
+            }
+            .controlSize(.small)
+
+            DisclosureGroup("Capture details") {
+                Text(capture.text)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
+        }
+        .font(.callout)
+        .onChange(of: capture.completedAt) { _, _ in copied = false }
     }
 }
 

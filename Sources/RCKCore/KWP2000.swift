@@ -250,6 +250,10 @@ public struct RCT2MiscellaneousSettings: Equatable, Sendable {
     public static let identifier: UInt8 = 0x6E
     public static let knownRecordLengths: Set<Int> = [7, 115]
     public static let pitLimiterEngineSpeedRange = 5...6
+    public static let launchSpeedThresholdRange = 9...10
+
+    @available(*, deprecated, renamed: "launchSpeedThresholdRange")
+    public static var pitLimiterSpeedRange: ClosedRange<Int> { launchSpeedThresholdRange }
 
     public var featureMask: UInt16
     public var recordBytes: [UInt8]
@@ -276,9 +280,24 @@ public struct RCT2MiscellaneousSettings: Equatable, Sendable {
         enabledWord(at: 7, featureBit: 2).map { Double($0) / 4 }
     }
 
-    public var launchSpeedThresholdKPH: Double? {
-        enabledWord(at: 9, featureBit: 3).map { Double($0) / 128 }
+    public var launchSpeedThresholdIsAvailable: Bool {
+        featureMask & (1 << 3) != 0
     }
+
+    public var launchSpeedThresholdRaw: UInt16? {
+        guard launchSpeedThresholdIsAvailable else { return nil }
+        return bigEndianWord(at: Self.launchSpeedThresholdRange.lowerBound)
+    }
+
+    public var launchSpeedThresholdKPH: Double? {
+        launchSpeedThresholdRaw.map { Double($0) / 128 }
+    }
+
+    @available(*, deprecated, renamed: "launchSpeedThresholdIsAvailable")
+    public var pitLimiterSpeedIsAvailable: Bool { launchSpeedThresholdIsAvailable }
+
+    @available(*, deprecated, renamed: "launchSpeedThresholdRaw")
+    public var pitLimiterSpeedRaw: UInt16? { launchSpeedThresholdRaw }
 
     public init?(response: KWP2000Frame) {
         guard response.target == HPRCKWPProfile.testerAddress,

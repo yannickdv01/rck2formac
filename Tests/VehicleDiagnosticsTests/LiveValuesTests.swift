@@ -37,6 +37,7 @@ final class LiveValuesTests: XCTestCase {
             .supportedPIDs40, .controlModuleVoltage, .stopCommunication,
         ])
         XCTAssertTrue(report.succeeded)
+        XCTAssertEqual(report.liveSessionStatus, .stopped)
         XCTAssertEqual(report.detailRows.map(\.value), [
             "\(20.formatted()) °C",
             "\(12.5.formatted(.number.precision(.fractionLength(3)))) V",
@@ -104,6 +105,7 @@ final class LiveValuesTests: XCTestCase {
 
         XCTAssertEqual(requests, [.startCommunication])
         XCTAssertFalse(report.succeeded)
+        XCTAssertEqual(report.liveSessionStatus, .noVerifiedStart)
         XCTAssertTrue(report.liveCapture?.contains("RX: C1 33 F1 81 66") == true)
     }
 
@@ -131,6 +133,99 @@ final class LiveValuesTests: XCTestCase {
         XCTAssertFalse(report.succeeded)
         XCTAssertEqual(report.detailRows.map(\.value), ["No verified reply", "Not advertised"])
         XCTAssertTrue(report.detail.contains("0x11"))
+        XCTAssertEqual(report.liveSessionStatus, .stopUnconfirmed([0x18]))
+    }
+
+    func testPendingOrFailedReadStillAttemptsStopAndPreservesMeasurements() {
+        let page = OBDLiveRequest.supportedPIDs20
+        let failedExchanges = [
+            reply(to: page, payload: [0x7F, 0x01, 0x78]),
+            OBDLiveExchange(request: page, receivedBytes: [], transportError: "Read failed"),
+        ]
+
+        for failed in failedExchanges {
+            var requests: [OBDLiveRequest] = []
+            var probe = LiveValuesProbe { request in
+                requests.append(request)
+                switch request {
+                case .startCommunication:
+                    return self.reply(to: request, payload: [0xC1, 0xE9, 0x8F])
+                case .supportedPIDs00:
+                    return self.reply(to: request, payload: [0x41, 0x00, 0x08, 0, 0, 1])
+                case .coolantTemperature:
+                    return self.reply(to: request, payload: [0x41, 0x05, 0x3C])
+                case .supportedPIDs20:
+                    return failed
+                case .stopCommunication:
+                    return self.reply(to: request, payload: [0x7F, 0x82, 0x11])
+                default:
+                    XCTFail("Unexpected request \(request)")
+                    return OBDLiveExchange(request: request, receivedBytes: [])
+                }
+            }
+
+            let report = probe.run()
+
+            XCTAssertEqual(requests, [
+                .startCommunication, .supportedPIDs00, .coolantTemperature, .supportedPIDs20, .stopCommunication,
+            ])
+            XCTAssertTrue(report.succeeded)
+            XCTAssertEqual(report.liveSessionStatus, .stopUnconfirmed([0x12]))
+            XCTAssertTrue(report.liveCapture?.contains("Session end unconfirmed") == true)
+            XCTAssertTrue(report.liveCapture?.contains("TX request: C1 33 F1 82 67") == true)
+        }
+    }
+
+    func testPositiveStartReplyReceivedBeforeTransportErrorIsStillClosed() {
+        var requests: [OBDLiveRequest] = []
+        var probe = LiveValuesProbe { request in
+            requests.append(request)
+            if request == .startCommunication {
+                var start = self.reply(to: request, payload: [0xC1, 0xE9, 0x8F])
+                start.transportError = "Read failed"
+                return start
+            }
+            return self.reply(to: request, payload: [0xC2])
+        }
+
+        let report = probe.run()
+
+        XCTAssertEqual(requests, [.startCommunication, .stopCommunication])
+        XCTAssertFalse(report.succeeded)
+        XCTAssertEqual(report.liveSessionStatus, .stopped)
+    }
+
+    func testStopTracePreservesLateBytesAndAnIncompleteSend() {
+        let stop = OBDLiveExchange(
+            request: .stopCommunication,
+            receivedBytes: [],
+            transportError: "Send failed",
+            beforeStopBytes: [0x83, 0xF1],
+            transmittedByteCount: 2
+        )
+
+        XCTAssertTrue(stop.trace.contains("RX before stop: 83 F1"))
+        XCTAssertTrue(stop.trace.contains("TX request: C1 33\nRX: (none)"))
+    }
+
+    func testLateStartReplyAlsoRequiresStopConfirmation() {
+        var probe = LiveValuesProbe { request in
+            switch request {
+            case .startCommunication:
+                let start = self.reply(to: request, payload: [0xC1, 0xE9, 0x8F])
+                let pending = self.reply(to: request, payload: [0x7F, 0x81, 0x78], source: 0x10)
+                return OBDLiveExchange(request: request, receivedBytes: start.receivedBytes + pending.receivedBytes)
+            case .stopCommunication:
+                var stop = self.reply(to: request, payload: [0xC2])
+                stop.beforeStopBytes = KWP2000Frame(target: 0xF1, source: 0x10, payload: [0xC1, 0xE9, 0x8F]).encoded
+                return stop
+            default:
+                XCTFail("Unexpected request \(request)")
+                return OBDLiveExchange(request: request, receivedBytes: [])
+            }
+        }
+
+        XCTAssertEqual(probe.run().liveSessionStatus, .stopUnconfirmed([0x10]))
     }
 
     private func reply(to request: OBDLiveRequest, payload: [UInt8], source: UInt8 = 0x12) -> OBDLiveExchange {

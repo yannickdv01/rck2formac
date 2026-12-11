@@ -50,6 +50,8 @@ The app shows the complete verified reply and decodes these big-endian unsigned 
 
 In the extracted `work/msi-en-cab/HP_Race_Calibration` executable, the read job starts parsing at record offset 3 (`0x437BBC`). It reads the shift and pit-lane words before dispatching to the launch control parser at `0x484A04`. The latter reads `nmax_lnc` followed by `vlim_lnc`. The descriptor initializers reference conversion coefficients at `0x558700` for the shift factor, `0x558520` for both RPM values, and `0x558640` for the speed threshold. The original English manual (`work/msi-en-cab/help_en`, printed pages 45 and 47) describes the launch control speed threshold and the pit-lane limiter's first-gear RPM setting.
 
+For `RCKCore` clients, `pitLimiterEngineSpeedRPM` now reads the pit-lane setting at bytes 5–6 with feature bit 1. Older versions used bytes 7–8 with bit 2, which can be read with `launchEngineSpeedRPM`. Reinterpret saved raw replies to compare readings across versions. The deprecated `pitLimiterSpeed…` names are aliases for the corresponding `launchSpeedThreshold…` members and continue to expose the same raw word and feature bit.
+
 ## Service interval
 
 Service-interval reset remains disabled. It is a state-changing operation, no corresponding verified job was found in the supplied HP Race Calibration program, and the service reminder normally belongs to a different motorcycle control unit than the engine ECU used by these requests.

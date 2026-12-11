@@ -12,6 +12,7 @@ struct ECULinkProbeReport: Sendable {
     var detailRows: [ECUDetailRow] = []
     var hasStoredFaults = false
     var liveCapture: String?
+    var liveSessionStatus: OBDLiveSessionStatus?
 }
 
 struct ECUDetailRow: Identifiable, Sendable {
@@ -425,17 +426,34 @@ enum ECULinkProbe {
     }
 
     private static func exchangeLiveRequest(_ request: OBDLiveRequest, on descriptor: Int32) -> OBDLiveExchange {
-        if request != .startCommunication {
+        var errorNumber: Int32 = 0
+        var beforeStop: [UInt8] = []
+        if request == .stopCommunication {
+            guard waitForIdleBeforeStop(on: descriptor, received: &beforeStop) else {
+                return OBDLiveExchange(
+                    request: request,
+                    receivedBytes: [],
+                    transportError: "Stop was deferred while the ECU was still transmitting.",
+                    beforeStopBytes: beforeStop,
+                    transmittedByteCount: 0
+                )
+            }
+        } else if request != .startCommunication {
             Thread.sleep(forTimeInterval: 0.055)
         }
 
-        var errorNumber: Int32 = 0
         for (index, byte) in request.bytes.enumerated() {
             if index > 0 { Thread.sleep(forTimeInterval: 0.005) }
-            guard write([byte], to: descriptor, errorNumber: &errorNumber),
-                  rck_serial_flush(descriptor, &errorNumber) == 0 else {
+            let written = write([byte], to: descriptor, errorNumber: &errorNumber)
+            guard written, rck_serial_flush(descriptor, &errorNumber) == 0 else {
                 let message = String(cString: strerror(errorNumber))
-                return OBDLiveExchange(request: request, receivedBytes: [], transportError: "Send failed: \(message)")
+                return OBDLiveExchange(
+                    request: request,
+                    receivedBytes: [],
+                    transportError: "Send failed: \(message)",
+                    beforeStopBytes: beforeStop,
+                    transmittedByteCount: index + (written ? 1 : 0)
+                )
             }
         }
 
@@ -449,17 +467,39 @@ enum ECULinkProbe {
             }
             if count < 0 {
                 let message = String(cString: strerror(errorNumber))
-                return OBDLiveExchange(request: request, receivedBytes: received, transportError: "Read failed: \(message)")
+                return OBDLiveExchange(
+                    request: request, receivedBytes: received, transportError: "Read failed: \(message)", beforeStopBytes: beforeStop
+                )
             }
             if count > 0 {
                 received.append(contentsOf: buffer.prefix(Int(count)))
             } else {
-                let exchange = OBDLiveExchange(request: request, receivedBytes: received)
+                let exchange = OBDLiveExchange(request: request, receivedBytes: received, beforeStopBytes: beforeStop)
                 // Allow other ECUs to finish answering a functional request.
                 if exchange.hasReply && !exchange.preventsNextRequest { return exchange }
             }
         }
-        return OBDLiveExchange(request: request, receivedBytes: received)
+        return OBDLiveExchange(request: request, receivedBytes: received, beforeStopBytes: beforeStop)
+    }
+
+    private static func waitForIdleBeforeStop(on descriptor: Int32, received: inout [UInt8]) -> Bool {
+        // Give a pending OBD reply a quiet response window before sending Stop.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        var buffer = [UInt8](repeating: 0, count: 256)
+        var errorNumber: Int32 = 0
+        while ContinuousClock.now < deadline {
+            let idleDeadline = ContinuousClock.now.advanced(by: .milliseconds(55))
+            let count = buffer.withUnsafeMutableBufferPointer {
+                rck_serial_read(descriptor, $0.baseAddress, $0.count, 55, &errorNumber)
+            }
+            if count <= 0 {
+                // A failed read does not rule out a best-effort write.
+                waitUntil(idleDeadline)
+                return true
+            }
+            received.append(contentsOf: buffer.prefix(Int(count)))
+        }
+        return false
     }
 
     private static func readResponse(
@@ -514,11 +554,24 @@ struct ECUDiagnosticResult {
     let device: VehicleSerialDevice
     let report: ECULinkProbeReport
     let completedAt: Date
+
+    var liveCapture: ECULiveCapture? {
+        guard operation == .readLiveValues else { return nil }
+        let text = report.liveCapture ?? [LiveValuesProbe.captureHeading, report.title, report.detail].joined(separator: "\n")
+        return ECULiveCapture(text: text, completedAt: completedAt)
+    }
+}
+
+struct ECULiveCapture {
+    let text: String
+    let completedAt: Date
 }
 
 @MainActor
 final class ECULinkProbeController: ObservableObject {
     @Published private(set) var runningOperation: ECULinkProbe.Operation?
+    @Published private(set) var lastLiveCapture: ECULiveCapture?
+    @Published private(set) var requiresIgnitionCycle = false
     @Published private var lastResult: ECUDiagnosticResult?
     private let runDiagnostic: @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport
 
@@ -527,6 +580,7 @@ final class ECULinkProbeController: ObservableObject {
     }
 
     var isRunning: Bool { runningOperation != nil }
+    var canStartDiagnostic: Bool { !isRunning && !requiresIgnitionCycle }
 
     func result(for operation: ECULinkProbe.Operation, on device: VehicleSerialDevice?) -> ECUDiagnosticResult? {
         guard let lastResult, lastResult.operation == operation, lastResult.device == device else { return nil }
@@ -542,18 +596,29 @@ final class ECULinkProbeController: ObservableObject {
         lastResult = nil
     }
 
+    func confirmIgnitionCycled() {
+        guard requiresIgnitionCycle else { return }
+        invalidateResult()
+        requiresIgnitionCycle = false
+    }
+
     @discardableResult
     func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) -> Task<Void, Never>? {
-        guard !isRunning else { return nil }
+        guard canStartDiagnostic else { return nil }
         // Every run opens a new ECU session, and the same adapter can serve different motorcycles.
         invalidateResult()
         runningOperation = operation
 
         return Task { [runDiagnostic] in
-            let result = await Task.detached(priority: .userInitiated) {
+            let report = await Task.detached(priority: .userInitiated) {
                 runDiagnostic(device.path, operation)
             }.value
-            lastResult = ECUDiagnosticResult(operation: operation, device: device, report: result, completedAt: .now)
+            let result = ECUDiagnosticResult(operation: operation, device: device, report: report, completedAt: .now)
+            if let capture = result.liveCapture {
+                lastLiveCapture = capture
+            }
+            requiresIgnitionCycle = report.liveSessionStatus?.requiresRecovery == true
+            lastResult = result
             runningOperation = nil
         }
     }

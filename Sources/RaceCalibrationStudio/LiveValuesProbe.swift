@@ -78,19 +78,23 @@ enum OBDLiveRequest: Sendable {
               reply.payload.count == prefix.count + dataLength else { return nil }
         return Array(reply.payload.dropFirst(prefix.count))
     }
+
+    func positiveReplySources(in bytes: [UInt8]) -> Set<UInt8> {
+        Set(matchingReplies(in: bytes).compactMap { data(in: $0) == nil ? nil : $0.source })
+    }
 }
 
 struct OBDLiveExchange: Sendable {
     let request: OBDLiveRequest
     let receivedBytes: [UInt8]
     var transportError: String? = nil
+    var beforeStopBytes: [UInt8] = []
+    var transmittedByteCount: Int? = nil
 
     private var replies: [KWP2000Frame] { request.matchingReplies(in: receivedBytes) }
 
     var hasReply: Bool { !replies.isEmpty }
-    var respondingSources: Set<UInt8> {
-        Set(replies.compactMap { request.data(in: $0) == nil ? nil : $0.source })
-    }
+    var respondingSources: Set<UInt8> { request.positiveReplySources(in: receivedBytes) }
 
     var preventsNextRequest: Bool {
         if transportError != nil { return true }
@@ -121,9 +125,35 @@ struct OBDLiveExchange: Sendable {
 
     var trace: String {
         let received = receivedBytes.isEmpty ? "(none)" : receivedBytes.hexadecimalBytes
-        var lines = [request.label, "TX request: \(request.bytes.hexadecimalBytes)", "RX: \(received)"]
+        let bytes = request.bytes
+        let sent = bytes.prefix(transmittedByteCount ?? bytes.count)
+        let transmitted = sent.isEmpty ? "(none)" : sent.hexadecimalBytes
+        var lines = [request.label]
+        if !beforeStopBytes.isEmpty {
+            lines.append("RX before stop: \(beforeStopBytes.hexadecimalBytes)")
+        }
+        lines += ["TX request: \(transmitted)", "RX: \(received)"]
         if let transportError { lines.append(transportError) }
         return lines.joined(separator: "\n")
+    }
+}
+
+enum OBDLiveSessionStatus: Equatable, Sendable {
+    case noVerifiedStart
+    case stopped
+    case stopUnconfirmed([UInt8])
+
+    var requiresRecovery: Bool {
+        if case .stopUnconfirmed = self { return true }
+        return false
+    }
+
+    var message: String {
+        switch self {
+        case .noVerifiedStart: "No confirmed ECU session"
+        case .stopped: "Session end confirmed"
+        case .stopUnconfirmed(let sources): "Session end unconfirmed (ECU addresses \(sources.hexadecimalBytes))"
+        }
     }
 }
 
@@ -177,9 +207,7 @@ struct LiveValuesProbe {
             detail = start?.transportError ?? "No usable OBD-II engine session. Copy the capture to check compatibility."
         }
 
-        if !startedSources.isEmpty {
-            _ = send(.stopCommunication)
-        }
+        let sessionStatus = stopSession(startedSources)
 
         let title: String
         switch (coolant.isAvailable, voltage.isAvailable) {
@@ -199,9 +227,21 @@ struct LiveValuesProbe {
                 ECUDetailRow(label: "Battery voltage at ECU", value: voltage.text),
             ],
             liveCapture: ([Self.captureHeading, title, detail, "Coolant temperature: \(coolant.text)",
-                           "Battery voltage at ECU: \(voltage.text)"] + exchanges.map(\.trace))
-                .joined(separator: "\n\n")
+                           "Battery voltage at ECU: \(voltage.text)", sessionStatus.message] + exchanges.map(\.trace))
+                .joined(separator: "\n\n"),
+            liveSessionStatus: sessionStatus
         )
+    }
+
+    private mutating func stopSession(_ startedSources: Set<UInt8>) -> OBDLiveSessionStatus {
+        guard !startedSources.isEmpty else { return .noVerifiedStart }
+        // A failed measurement can still leave ECUs in a diagnostic session.
+        let lastReply = exchanges.last?.receivedBytes ?? []
+        let stop = exchange(.stopCommunication)
+        exchanges.append(stop)
+        let lateStarts = OBDLiveRequest.startCommunication.positiveReplySources(in: lastReply + stop.beforeStopBytes)
+        let unconfirmed = startedSources.union(lateStarts).subtracting(stop.respondingSources).sorted()
+        return unconfirmed.isEmpty ? .stopped : .stopUnconfirmed(unconfirmed)
     }
 
     private mutating func send(_ request: OBDLiveRequest) -> OBDLiveExchange? {

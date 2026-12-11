@@ -65,14 +65,71 @@ final class VehicleDiagnosticsTests: XCTestCase {
         XCTAssertNil(controller.result(for: .readFaultMemory, on: device))
     }
 
-    private func testController() -> ECULinkProbeController {
+    func testCompletedLiveCaptureSurvivesRescanAndAnotherDiagnostic() async throws {
+        let first = cable(path: "/dev/cu.first")
+        let second = cable(path: "/dev/cu.second")
+        let inventory = PortInventory(devices: [first])
+        let scanner = FTDIDeviceScanner { inventory.devices }
+        let controller = testController()
+        scanner.scan()
+
+        let liveRun = try XCTUnwrap(controller.start(device: first, operation: .readLiveValues))
+        await liveRun.value
+        let original = try XCTUnwrap(controller.lastLiveCapture)
+        XCTAssertEqual(original.text, "Captured on /dev/cu.first")
+
+        // Returning to Vehicle connection invalidates the displayed result and scans the same cable.
+        controller.invalidateResult()
+        scanner.scan()
+        XCTAssertEqual(scanner.selectedDevice, first)
+        XCTAssertNil(controller.result(for: .readLiveValues, on: first))
+        XCTAssertEqual(controller.lastLiveCapture?.text, original.text)
+        XCTAssertEqual(controller.lastLiveCapture?.completedAt, original.completedAt)
+
+        inventory.devices = [second]
+        scanner.scan()
+        controller.selectDevice(scanner.selectedDevice)
+        let linkRun = try XCTUnwrap(controller.start(device: second, operation: .linkCheck))
+        await linkRun.value
+        XCTAssertNil(controller.result(for: .readLiveValues, on: second))
+        XCTAssertEqual(controller.lastLiveCapture?.text, original.text)
+
+        let newLiveRun = try XCTUnwrap(controller.start(device: second, operation: .readLiveValues))
+        await newLiveRun.value
+        XCTAssertEqual(controller.lastLiveCapture?.text, "Captured on /dev/cu.second")
+    }
+
+    func testUnconfirmedLiveStopPreventsAnotherDiagnosticUntilRecovery() async throws {
+        let device = cable(path: "/dev/cu.first")
+        let controller = testController(liveSessionStatus: .stopUnconfirmed([0x12]))
+        let liveRun = try XCTUnwrap(controller.start(device: device, operation: .readLiveValues))
+        await liveRun.value
+
+        XCTAssertTrue(controller.result(for: .readLiveValues, on: device)?.report.succeeded == true)
+        XCTAssertTrue(controller.requiresIgnitionCycle)
+        XCTAssertFalse(controller.canStartDiagnostic)
+        XCTAssertNil(controller.start(device: device, operation: .linkCheck))
+        controller.invalidateResult()
+        XCTAssertNil(controller.start(device: device, operation: .readLiveValues))
+
+        controller.confirmIgnitionCycled()
+        XCTAssertTrue(controller.canStartDiagnostic)
+        XCTAssertEqual(controller.lastLiveCapture?.text, "Captured on /dev/cu.first")
+        let retry = try XCTUnwrap(controller.start(device: device, operation: .linkCheck))
+        await retry.value
+        XCTAssertFalse(controller.requiresIgnitionCycle)
+    }
+
+    private func testController(liveSessionStatus: OBDLiveSessionStatus = .stopped) -> ECULinkProbeController {
         ECULinkProbeController { path, operation in
             ECULinkProbeReport(
                 succeeded: true,
                 title: path,
                 detail: String(describing: operation),
                 receivedBytes: [0x01],
-                decodedValue: nil
+                decodedValue: nil,
+                liveCapture: operation == .readLiveValues ? "Captured on \(path)" : nil,
+                liveSessionStatus: operation == .readLiveValues ? liveSessionStatus : nil
             )
         }
     }
