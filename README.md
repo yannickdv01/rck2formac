@@ -43,9 +43,11 @@ Double-click the app to run it. Re-running `Build App.command` updates the same 
 
 ## Build and test from Terminal
 
+Set `DEVELOPER_DIR` to the `Contents/Developer` directory inside your installed Xcode app. Replace `/path/to/Xcode.app` with its actual path, including any custom app name or location.
+
 ```sh
 cd /path/to/rck2formac
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEVELOPER_DIR="/path/to/Xcode.app/Contents/Developer"
 xcrun swift test
 xcrun swift build
 ```
@@ -80,7 +82,7 @@ After the link check succeeds, **Read ECU identification** sends the exact read-
 
 1. Connect the same BMW FTDI cable and leave the motorcycle stationary with the engine off, ignition on, and kill switch in **RUN**.
 2. In **Vehicle connection**, scan for the cable if needed. Select **Live values**, click **Read live values**, and confirm.
-3. Use **Copy live capture** after the read finishes, even if a reading is unavailable. The text includes all OBD-II request and reply bytes for that sample.
+3. Use **Copy live capture** after the read finishes, even if a reading is unavailable. The capture shows the planned OBD-II frames, how many bytes the Mac accepted and drained from its serial output, and any reply bytes received.
 4. For a first hardware check, note whether the engine was cold or recently run. Include the dashboard temperature if it displays one and the battery-terminal voltage if you already have a measurement under the same conditions.
 
 The feature takes one sample per click. It uses a separate [ISO 14230-4 fast-init session](https://law.resource.org/pub/us/cfr/ibr/004/iso.14230-4.2000.pdf#page=8) and checks the ECU's advertised standard Mode 01 PIDs before requesting coolant temperature (`05`) or ECU supply voltage (`42`). [ISO 15031-5 PID definitions](https://studylib.net/doc/25827573/iso-15031-5-2006)

@@ -435,7 +435,7 @@ enum ECULinkProbe {
                     receivedBytes: [],
                     transportError: "Stop was deferred while the ECU was still transmitting.",
                     beforeStopBytes: beforeStop,
-                    transmittedByteCount: 0
+                    incompleteSend: .init(acceptedBytes: 0, drainedBytes: 0)
                 )
             }
         } else if request != .startCommunication {
@@ -446,13 +446,14 @@ enum ECULinkProbe {
             if index > 0 { Thread.sleep(forTimeInterval: 0.005) }
             let written = write([byte], to: descriptor, errorNumber: &errorNumber)
             guard written, rck_serial_flush(descriptor, &errorNumber) == 0 else {
+                let failedStep = written ? "Serial drain" : "Serial write"
                 let message = String(cString: strerror(errorNumber))
                 return OBDLiveExchange(
                     request: request,
                     receivedBytes: [],
-                    transportError: "Send failed: \(message)",
+                    transportError: "\(failedStep) failed at byte \(index + 1): \(message)",
                     beforeStopBytes: beforeStop,
-                    transmittedByteCount: index + (written ? 1 : 0)
+                    incompleteSend: .init(acceptedBytes: index + (written ? 1 : 0), drainedBytes: index)
                 )
             }
         }

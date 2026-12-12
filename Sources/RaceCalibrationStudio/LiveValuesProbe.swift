@@ -85,11 +85,16 @@ enum OBDLiveRequest: Sendable {
 }
 
 struct OBDLiveExchange: Sendable {
+    struct SendProgress: Sendable {
+        let acceptedBytes: Int
+        let drainedBytes: Int
+    }
+
     let request: OBDLiveRequest
     let receivedBytes: [UInt8]
     var transportError: String? = nil
     var beforeStopBytes: [UInt8] = []
-    var transmittedByteCount: Int? = nil
+    var incompleteSend: SendProgress? = nil
 
     private var replies: [KWP2000Frame] { request.matchingReplies(in: receivedBytes) }
 
@@ -126,13 +131,17 @@ struct OBDLiveExchange: Sendable {
     var trace: String {
         let received = receivedBytes.isEmpty ? "(none)" : receivedBytes.hexadecimalBytes
         let bytes = request.bytes
-        let sent = bytes.prefix(transmittedByteCount ?? bytes.count)
-        let transmitted = sent.isEmpty ? "(none)" : sent.hexadecimalBytes
+        let accepted = incompleteSend?.acceptedBytes ?? bytes.count
+        let drained = incompleteSend?.drainedBytes ?? bytes.count
         var lines = [request.label]
         if !beforeStopBytes.isEmpty {
             lines.append("RX before stop: \(beforeStopBytes.hexadecimalBytes)")
         }
-        lines += ["TX request: \(transmitted)", "RX: \(received)"]
+        lines += [
+            "Planned request: \(bytes.hexadecimalBytes)",
+            "Host serial progress: \(accepted)/\(bytes.count) bytes accepted, \(drained)/\(bytes.count) bytes drained",
+            "RX: \(received)",
+        ]
         if let transportError { lines.append(transportError) }
         return lines.joined(separator: "\n")
     }

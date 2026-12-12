@@ -42,7 +42,9 @@ final class LiveValuesTests: XCTestCase {
             "\(20.formatted()) °C",
             "\(12.5.formatted(.number.precision(.fractionLength(3)))) V",
         ])
-        XCTAssertTrue(report.liveCapture?.contains("TX request: C2 33 F1 01 05 EC") == true)
+        XCTAssertTrue(report.liveCapture?.contains(
+            "Planned request: C2 33 F1 01 05 EC\nHost serial progress: 6/6 bytes accepted, 6/6 bytes drained"
+        ) == true)
         XCTAssertTrue(report.liveCapture?.contains("83 F1 12 41 05 3C 08") == true)
         XCTAssertTrue(report.liveCapture?.contains("84 F1 12 41 42 30 D4 0E") == true)
         XCTAssertTrue(report.liveCapture?.contains("Stop communication") == true)
@@ -172,7 +174,7 @@ final class LiveValuesTests: XCTestCase {
             XCTAssertTrue(report.succeeded)
             XCTAssertEqual(report.liveSessionStatus, .stopUnconfirmed([0x12]))
             XCTAssertTrue(report.liveCapture?.contains("Session end unconfirmed") == true)
-            XCTAssertTrue(report.liveCapture?.contains("TX request: C1 33 F1 82 67") == true)
+            XCTAssertTrue(report.liveCapture?.contains("Planned request: C1 33 F1 82 67") == true)
         }
     }
 
@@ -195,17 +197,32 @@ final class LiveValuesTests: XCTestCase {
         XCTAssertEqual(report.liveSessionStatus, .stopped)
     }
 
-    func testStopTracePreservesLateBytesAndAnIncompleteSend() {
+    func testStopTraceSeparatesThePlannedFrameFromAPartialWrite() {
         let stop = OBDLiveExchange(
             request: .stopCommunication,
             receivedBytes: [],
-            transportError: "Send failed",
+            transportError: "Serial write failed at byte 3: Input/output error",
             beforeStopBytes: [0x83, 0xF1],
-            transmittedByteCount: 2
+            incompleteSend: .init(acceptedBytes: 2, drainedBytes: 2)
         )
 
         XCTAssertTrue(stop.trace.contains("RX before stop: 83 F1"))
-        XCTAssertTrue(stop.trace.contains("TX request: C1 33\nRX: (none)"))
+        XCTAssertTrue(stop.trace.contains("Planned request: C1 33 F1 82 67"))
+        XCTAssertTrue(stop.trace.contains("Host serial progress: 2/5 bytes accepted, 2/5 bytes drained"))
+        XCTAssertTrue(stop.trace.contains("Serial write failed at byte 3"))
+    }
+
+    func testFinalByteDrainFailureRecordsTheFullHostWriteAndIncompleteDrain() {
+        let stop = OBDLiveExchange(
+            request: .stopCommunication,
+            receivedBytes: [],
+            transportError: "Serial drain failed at byte 5: Input/output error",
+            incompleteSend: .init(acceptedBytes: 5, drainedBytes: 4)
+        )
+
+        XCTAssertTrue(stop.trace.contains("Host serial progress: 5/5 bytes accepted, 4/5 bytes drained"))
+        XCTAssertTrue(stop.trace.contains("Serial drain failed at byte 5"))
+        XCTAssertTrue(stop.trace.contains("RX: (none)"))
     }
 
     func testLateStartReplyAlsoRequiresStopConfirmation() {
