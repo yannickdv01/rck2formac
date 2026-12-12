@@ -26,5 +26,9 @@ let package = Package(
             name: "RCKCoreTests",
             dependencies: ["RCKCore"]
         ),
+        .testTarget(
+            name: "VehicleDiagnosticsTests",
+            dependencies: ["RaceCalibrationStudio", "RCKCore"]
+        ),
     ]
 )

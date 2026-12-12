@@ -10,6 +10,9 @@ struct ECULinkProbeReport: Sendable {
     var receivedBytes: [UInt8]
     var decodedValue: String?
     var detailRows: [ECUDetailRow] = []
+    var hasStoredFaults = false
+    var liveCapture: String?
+    var liveSessionStatus: OBDLiveSessionStatus?
 }
 
 struct ECUDetailRow: Identifiable, Sendable {
@@ -19,12 +22,13 @@ struct ECUDetailRow: Identifiable, Sendable {
 }
 
 enum ECULinkProbe {
-    enum Operation: Sendable {
+    enum Operation: CaseIterable, Hashable, Sendable {
         case linkCheck
         case readIdentity
         case readDetails
         case readFaultMemory
         case readSettingsSnapshot
+        case readLiveValues
     }
 
     static func run(path: String, operation: Operation) -> ECULinkProbeReport {
@@ -40,6 +44,11 @@ enum ECULinkProbe {
             _ = rck_serial_close(descriptor, &closeError)
         }
 
+        let isOBD = operation == .readLiveValues
+        if isOBD {
+            // Idle line before a functional ISO 14230-4 fast initialization.
+            Thread.sleep(forTimeInterval: 0.300)
+        }
         guard setBaud(descriptor, HPRCKWPProfile.wakeBaudRate, errorNumber: &errorNumber) else {
             return failure("Could not set the wake-up speed", errorNumber: errorNumber)
         }
@@ -52,14 +61,18 @@ enum ECULinkProbe {
             return failure("The wake-up pulse did not finish", errorNumber: errorNumber)
         }
 
-        let wakeWindow = Duration.milliseconds(HPRCKWPProfile.wakeWindowMilliseconds)
-        let elapsed = wakeStarted.duration(to: .now)
-        if elapsed < wakeWindow {
-            Thread.sleep(forTimeInterval: Double((wakeWindow - elapsed).components.attoseconds) / 1e18)
-        }
+        // A 240-baud wake byte takes about 42 ms. Allow time to switch back to 10,400
+        // before the standard 50 ms OBD window ends. BMW diagnostics use their observed window.
+        let restoreAfter = isOBD ? 44 : HPRCKWPProfile.wakeWindowMilliseconds
+        waitUntil(wakeStarted.advanced(by: .milliseconds(restoreAfter)))
 
         guard setBaud(descriptor, HPRCKWPProfile.baudRate, errorNumber: &errorNumber) else {
             return failure("Could not restore the KWP2000 speed", errorNumber: errorNumber)
+        }
+        if isOBD {
+            waitUntil(wakeStarted.advanced(by: .milliseconds(50)))
+            var probe = LiveValuesProbe { exchangeLiveRequest($0, on: descriptor) }
+            return probe.run()
         }
         Thread.sleep(forTimeInterval: 0.005)
 
@@ -77,11 +90,10 @@ enum ECULinkProbe {
         }
 
         guard let response = KWP2000Frame.positiveStartResponse(in: received) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified ECU response",
-                detail: "The cable opened, but the app did not receive a valid KWP2000 Start Communication reply. \(raw)",
+                detail: "Check the connection to the motorcycle, the ignition, and the kill switch, then try the link check again.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -147,11 +159,10 @@ enum ECULinkProbe {
         guard let identityResponse = KWP2000Frame.positiveResponse(to: 0x21, in: identityBytes),
               identityResponse.payload.count >= 2,
               identityResponse.payload[1] == 0x30 else {
-            let raw = identityBytes.isEmpty ? "No bytes received." : "Received: \(identityBytes.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified identity response",
-                detail: "The ECU link opened, but no checksum-valid response to service 21, identifier 30 was found. \(raw)",
+                detail: "The ECU link opened. The identity request did not return the expected record.",
                 receivedBytes: identityBytes,
                 decodedValue: nil
             )
@@ -203,11 +214,10 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x22, in: received),
               let information = RCT2UniversalInformation(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified ECU details record",
-                detail: "The ECU link opened, but the app did not find the original program's exact 32-byte RCT2 universal-information response for identifier 62 90. \(raw)",
+                detail: "The ECU link opened. The reply did not match a supported ECU details format.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -271,11 +281,10 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x18, in: received),
               let memory = BMWEngineFaultMemory(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified engine fault-memory response",
-                detail: "The link opened, but no checksum-valid BMW BMS-KP fault record was found. \(raw)",
+                detail: "The ECU link opened. The fault-memory request did not return the expected record.",
                 receivedBytes: received,
                 decodedValue: nil
             )
@@ -296,11 +305,12 @@ enum ECULinkProbe {
 
         return ECULinkProbeReport(
             succeeded: true,
-            title: memory.records.isEmpty ? "No engine faults reported" : "Engine fault memory read successfully",
-            detail: "The ECU returned a checksum-valid reply to the original program's BMS-KP fault-memory request. Codes and status bytes are shown exactly as returned; the app did not clear the memory or translate unverified BMW-specific meanings.",
+            title: memory.records.isEmpty ? "No stored engine faults" : "Stored engine faults found",
+            detail: "The engine ECU returned the fault codes and status bytes shown below.",
             receivedBytes: response.encoded,
             decodedValue: nil,
-            detailRows: rows
+            detailRows: rows,
+            hasStoredFaults: !memory.records.isEmpty
         )
     }
 
@@ -337,46 +347,52 @@ enum ECULinkProbe {
 
         guard let response = KWP2000Frame.positiveResponse(to: 0x21, in: received),
               let settings = RCT2MiscellaneousSettings(response: response) else {
-            let raw = received.isEmpty ? "No bytes received." : "Received: \(received.hexadecimalBytes)"
             return ECULinkProbeReport(
                 succeeded: false,
                 title: "No verified current-settings record",
-                detail: "The ECU did not return one of the original program's known miscellaneous settings record sizes for identifier 6E. \(raw)",
+                detail: "The reply did not match a supported current-settings format.",
                 receivedBytes: received,
                 decodedValue: nil
             )
         }
 
-        var rows = [
+        var rows: [ECUDetailRow] = []
+        if let rpm = settings.pitLimiterEngineSpeedRPM {
+            rows.append(ECUDetailRow(label: "Pit-lane limiter", value: "\(rpm.formatted()) RPM"))
+        }
+        if let rpm = settings.launchEngineSpeedRPM {
+            rows.append(
+                ECUDetailRow(
+                    label: "Launch control engine-speed limit",
+                    value: "\(rpm.formatted(.number.precision(.fractionLength(0...2)))) RPM"
+                )
+            )
+        }
+        if let speed = settings.launchSpeedThresholdKPH {
+            rows.append(
+                ECUDetailRow(
+                    label: "Launch control speed threshold",
+                    value: "\(speed.formatted(.number.precision(.fractionLength(0...1)))) km/h"
+                )
+            )
+        }
+        if let factor = settings.shiftTorqueBuildFactor {
+            rows.append(
+                ECUDetailRow(
+                    label: "Shift assistant torque build-up factor",
+                    value: "\(factor.formatted(.number.precision(.fractionLength(2))))×"
+                )
+            )
+        }
+        rows += [
             ECUDetailRow(label: "Settings page", value: "0x6E"),
             ECUDetailRow(label: "Record length", value: "\(settings.recordBytes.count) bytes"),
             ECUDetailRow(label: "Feature mask", value: String(format: "0x%04X", settings.featureMask)),
         ]
-
-        if let rpm = settings.pitLimiterEngineSpeedRPM,
-           let raw = settings.pitLimiterEngineSpeedRaw {
-            rows.insert(
-                ECUDetailRow(
-                    label: "Pit limiter engine-speed limit",
-                    value: "\(rpm.formatted()) RPM (raw \(String(format: "0x%04X", raw)))"
-                ),
-                at: 0
-            )
-        }
-
-        if let rawSpeed = settings.pitLimiterSpeedRaw {
-            rows.insert(
-                ECUDetailRow(
-                    label: "Pit limiter speed field",
-                    value: "Raw \(String(format: "0x%04X", rawSpeed)); conversion not verified"
-                ),
-                at: min(1, rows.count)
-            )
-        }
         return ECULinkProbeReport(
             succeeded: true,
-            title: "Current settings record read successfully",
-            detail: "The ECU returned the original program's checksum-valid read-only miscellaneous settings page. The pit-limiter engine-speed word is decoded with the original program's verified 0.25 RPM/count conversion. The adjacent speed word remains raw because this ECU's returned word does not reconcile with the original descriptor, so no unverified km/h value is shown.",
+            title: "Current settings received",
+            detail: "The ECU returned a checksum-valid settings record.",
             receivedBytes: response.encoded,
             decodedValue: nil,
             detailRows: rows
@@ -399,6 +415,92 @@ enum ECULinkProbe {
         bytes.withUnsafeBufferPointer {
             rck_serial_write_all(descriptor, $0.baseAddress, $0.count, &errorNumber)
         } == bytes.count
+    }
+
+    private static func waitUntil(_ deadline: ContinuousClock.Instant) {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { return }
+        let components = remaining.components
+        let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
+        Thread.sleep(forTimeInterval: seconds)
+    }
+
+    private static func exchangeLiveRequest(_ request: OBDLiveRequest, on descriptor: Int32) -> OBDLiveExchange {
+        var errorNumber: Int32 = 0
+        var beforeStop: [UInt8] = []
+        if request == .stopCommunication {
+            guard waitForIdleBeforeStop(on: descriptor, received: &beforeStop) else {
+                return OBDLiveExchange(
+                    request: request,
+                    receivedBytes: [],
+                    transportError: "Stop was deferred while the ECU was still transmitting.",
+                    beforeStopBytes: beforeStop,
+                    incompleteSend: .init(acceptedBytes: 0, drainedBytes: 0)
+                )
+            }
+        } else if request != .startCommunication {
+            Thread.sleep(forTimeInterval: 0.055)
+        }
+
+        for (index, byte) in request.bytes.enumerated() {
+            if index > 0 { Thread.sleep(forTimeInterval: 0.005) }
+            let written = write([byte], to: descriptor, errorNumber: &errorNumber)
+            guard written, rck_serial_flush(descriptor, &errorNumber) == 0 else {
+                let failedStep = written ? "Serial drain" : "Serial write"
+                let message = String(cString: strerror(errorNumber))
+                return OBDLiveExchange(
+                    request: request,
+                    receivedBytes: [],
+                    transportError: "\(failedStep) failed at byte \(index + 1): \(message)",
+                    beforeStopBytes: beforeStop,
+                    incompleteSend: .init(acceptedBytes: index + (written ? 1 : 0), drainedBytes: index)
+                )
+            }
+        }
+
+        var received: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(1_000))
+
+        while ContinuousClock.now < deadline {
+            let count = buffer.withUnsafeMutableBufferPointer {
+                rck_serial_read(descriptor, $0.baseAddress, $0.count, 55, &errorNumber)
+            }
+            if count < 0 {
+                let message = String(cString: strerror(errorNumber))
+                return OBDLiveExchange(
+                    request: request, receivedBytes: received, transportError: "Read failed: \(message)", beforeStopBytes: beforeStop
+                )
+            }
+            if count > 0 {
+                received.append(contentsOf: buffer.prefix(Int(count)))
+            } else {
+                let exchange = OBDLiveExchange(request: request, receivedBytes: received, beforeStopBytes: beforeStop)
+                // Allow other ECUs to finish answering a functional request.
+                if exchange.hasReply && !exchange.preventsNextRequest { return exchange }
+            }
+        }
+        return OBDLiveExchange(request: request, receivedBytes: received, beforeStopBytes: beforeStop)
+    }
+
+    private static func waitForIdleBeforeStop(on descriptor: Int32, received: inout [UInt8]) -> Bool {
+        // Give a pending OBD reply a quiet response window before sending Stop.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        var buffer = [UInt8](repeating: 0, count: 256)
+        var errorNumber: Int32 = 0
+        while ContinuousClock.now < deadline {
+            let idleDeadline = ContinuousClock.now.advanced(by: .milliseconds(55))
+            let count = buffer.withUnsafeMutableBufferPointer {
+                rck_serial_read(descriptor, $0.baseAddress, $0.count, 55, &errorNumber)
+            }
+            if count <= 0 {
+                // A failed read does not rule out a best-effort write.
+                waitUntil(idleDeadline)
+                return true
+            }
+            received.append(contentsOf: buffer.prefix(Int(count)))
+        }
+        return false
     }
 
     private static func readResponse(
@@ -448,22 +550,77 @@ enum ECULinkProbe {
     }
 }
 
+struct ECUDiagnosticResult {
+    let operation: ECULinkProbe.Operation
+    let device: VehicleSerialDevice
+    let report: ECULinkProbeReport
+    let completedAt: Date
+
+    var liveCapture: ECULiveCapture? {
+        guard operation == .readLiveValues else { return nil }
+        let text = report.liveCapture ?? [LiveValuesProbe.captureHeading, report.title, report.detail].joined(separator: "\n")
+        return ECULiveCapture(text: text, completedAt: completedAt)
+    }
+}
+
+struct ECULiveCapture {
+    let text: String
+    let completedAt: Date
+}
+
 @MainActor
 final class ECULinkProbeController: ObservableObject {
-    @Published private(set) var isRunning = false
-    @Published private(set) var report: ECULinkProbeReport?
+    @Published private(set) var runningOperation: ECULinkProbe.Operation?
+    @Published private(set) var lastLiveCapture: ECULiveCapture?
+    @Published private(set) var requiresIgnitionCycle = false
+    @Published private var lastResult: ECUDiagnosticResult?
+    private let runDiagnostic: @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport
 
-    func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) {
-        guard !isRunning else { return }
-        isRunning = true
-        report = nil
+    init(runDiagnostic: @escaping @Sendable (String, ECULinkProbe.Operation) -> ECULinkProbeReport = ECULinkProbe.run) {
+        self.runDiagnostic = runDiagnostic
+    }
 
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                ECULinkProbe.run(path: device.path, operation: operation)
+    var isRunning: Bool { runningOperation != nil }
+    var canStartDiagnostic: Bool { !isRunning && !requiresIgnitionCycle }
+
+    func result(for operation: ECULinkProbe.Operation, on device: VehicleSerialDevice?) -> ECUDiagnosticResult? {
+        guard let lastResult, lastResult.operation == operation, lastResult.device == device else { return nil }
+        return lastResult
+    }
+
+    func selectDevice(_ device: VehicleSerialDevice?) {
+        guard let lastResult, lastResult.device != device else { return }
+        invalidateResult()
+    }
+
+    func invalidateResult() {
+        lastResult = nil
+    }
+
+    func confirmIgnitionCycled() {
+        guard requiresIgnitionCycle else { return }
+        invalidateResult()
+        requiresIgnitionCycle = false
+    }
+
+    @discardableResult
+    func start(device: VehicleSerialDevice, operation: ECULinkProbe.Operation) -> Task<Void, Never>? {
+        guard canStartDiagnostic else { return nil }
+        // Every run opens a new ECU session, and the same adapter can serve different motorcycles.
+        invalidateResult()
+        runningOperation = operation
+
+        return Task { [runDiagnostic] in
+            let report = await Task.detached(priority: .userInitiated) {
+                runDiagnostic(device.path, operation)
             }.value
-            report = result
-            isRunning = false
+            let result = ECUDiagnosticResult(operation: operation, device: device, report: report, completedAt: .now)
+            if let capture = result.liveCapture {
+                lastLiveCapture = capture
+            }
+            requiresIgnitionCycle = report.liveSessionStatus?.requiresRecovery == true
+            lastResult = result
+            runningOperation = nil
         }
     }
 }

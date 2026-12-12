@@ -8,6 +8,12 @@ final class FTDIDeviceScanner: ObservableObject {
     @Published private(set) var devices: [VehicleSerialDevice] = []
     @Published private(set) var lastScan: Date?
     @Published private(set) var errorMessage: String?
+    @Published var selectedPort: String?
+    private let discoverDevices: @MainActor () throws -> [VehicleSerialDevice]
+
+    init(discoverDevices: (@MainActor () throws -> [VehicleSerialDevice])? = nil) {
+        self.discoverDevices = discoverDevices ?? Self.discoverSerialDevices
+    }
 
     var supportedDevices: [VehicleSerialDevice] {
         devices.filter {
@@ -16,15 +22,26 @@ final class FTDIDeviceScanner: ObservableObject {
         }
     }
 
+    var selectedDevice: VehicleSerialDevice? {
+        supportedDevices.first { $0.id == selectedPort }
+    }
+
     func scan() {
+        let previousSelection = selectedDevice
         do {
-            devices = try Self.discoverSerialDevices()
-            lastScan = .now
+            devices = try discoverDevices()
             errorMessage = nil
         } catch {
             devices = []
-            lastScan = .now
             errorMessage = error.localizedDescription
+        }
+        lastScan = .now
+
+        let supported = supportedDevices
+        if let previousSelection, supported.contains(previousSelection) {
+            selectedPort = previousSelection.id
+        } else {
+            selectedPort = supported.count == 1 ? supported.first?.id : nil
         }
     }
 

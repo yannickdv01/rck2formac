@@ -217,7 +217,7 @@ public struct LaunchShiftCalibration: Codable, Equatable, Sendable {
     public var launchRPM: Int
     public var launchSpeedThresholdKPH: Int
     public var shiftTorqueBuildFactor: Double
-    public var pitLaneLimiterRPM: Int
+    public var pitLaneLimiterRPM: Int			
 }
 
 public enum DampingBase: String, Codable, CaseIterable, Identifiable, Sendable {

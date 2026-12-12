@@ -240,21 +240,23 @@ final class RCKCoreTests: XCTestCase {
             HPRCKWPProfile.readMiscellaneousSettings.encoded,
             [0x82, 0x12, 0xF1, 0x21, 0x6E, 0x14]
         )
-        let record: [UInt8] = [0x6E, 0x12, 0x34, 0xAA, 0xBB, 0xCC, 0xDD]
+        let record: [UInt8] = [0x6E, 0x00, 0x0F, 0x00, 0x5A, 0x46, 0x50]
         let response = KWP2000Frame(
             target: 0xF1,
             source: 0x12,
             payload: [0x61] + record
         )
         let settings = try XCTUnwrap(RCT2MiscellaneousSettings(response: response))
-        XCTAssertEqual(settings.featureMask, 0x1234)
+        XCTAssertEqual(settings.featureMask, 0x000F)
         XCTAssertEqual(settings.recordBytes, record)
-        XCTAssertNil(settings.pitLimiterEngineSpeedRaw)
-        XCTAssertNil(settings.pitLimiterEngineSpeedRPM)
-        XCTAssertNil(settings.pitLimiterSpeedRaw)
+        XCTAssertEqual(settings.shiftTorqueBuildFactor, 0.90)
+        XCTAssertEqual(settings.pitLimiterEngineSpeedRaw, 0x4650)
+        XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, 4_500)
+        XCTAssertNil(settings.launchEngineSpeedRPM)
+        XCTAssertNil(settings.launchSpeedThresholdKPH)
     }
 
-    func testObservedRCT2SettingsDecodesVerifiedPitLimiterEngineSpeed() throws {
+    func testObservedRCT2SettingsDecodesPitLimiterLaunchControlAndShiftAssistant() throws {
         let record: [UInt8] = [
             0x6E, 0x00, 0x3F, 0x00, 0x5A, 0x46, 0x50, 0x7D, 0x00, 0x23, 0x00,
             0x00, 0x0A, 0x5D, 0xC0, 0x6D, 0x60, 0x7D, 0x00, 0x8C, 0xA0, 0x9C,
@@ -279,9 +281,29 @@ final class RCKCoreTests: XCTestCase {
 
         XCTAssertEqual(settings.featureMask, 0x003F)
         XCTAssertTrue(settings.pitLimiterEngineSpeedIsAvailable)
-        XCTAssertTrue(settings.pitLimiterSpeedIsAvailable)
-        XCTAssertEqual(settings.pitLimiterEngineSpeedRaw, 0x7D00)
-        XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, 8_000)
-        XCTAssertEqual(settings.pitLimiterSpeedRaw, 0x2300)
+        XCTAssertEqual(settings.pitLimiterEngineSpeedRaw, 0x4650)
+        XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, 4_500)
+        XCTAssertEqual(settings.launchEngineSpeedRPM, 8_000)
+        XCTAssertEqual(RCT2MiscellaneousSettings.launchSpeedThresholdRange, 9...10)
+        XCTAssertTrue(settings.launchSpeedThresholdIsAvailable)
+        XCTAssertEqual(settings.launchSpeedThresholdRaw, 0x2300)
+        XCTAssertEqual(settings.launchSpeedThresholdKPH, 70)
+        XCTAssertEqual(settings.shiftTorqueBuildFactor, 0.90)
+    }
+
+    func testRCT2SettingsUsesTheFeatureBitForEachValue() throws {
+        for bit in 0..<4 {
+            var record: [UInt8] = [0x6E, 0x00, 1 << bit, 0x00, 0x5A, 0x46, 0x50, 0x7D, 0x01, 0x23, 0x10]
+            record += Array(repeating: 0, count: 115 - record.count)
+            let response = KWP2000Frame(target: 0xF1, source: 0x12, payload: [0x61] + record)
+            let settings = try XCTUnwrap(RCT2MiscellaneousSettings(response: response))
+
+            XCTAssertEqual(settings.shiftTorqueBuildFactor, bit == 0 ? 0.90 : nil)
+            XCTAssertEqual(settings.pitLimiterEngineSpeedRPM, bit == 1 ? 4_500 : nil)
+            XCTAssertEqual(settings.launchEngineSpeedRPM, bit == 2 ? 8_000.25 : nil)
+            XCTAssertEqual(settings.launchSpeedThresholdIsAvailable, bit == 3)
+            XCTAssertEqual(settings.launchSpeedThresholdRaw, bit == 3 ? 0x2310 : nil)
+            XCTAssertEqual(settings.launchSpeedThresholdKPH, bit == 3 ? 70.125 : nil)
+        }
     }
 }

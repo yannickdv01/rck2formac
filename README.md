@@ -13,7 +13,8 @@ Race Calibration Studio is a native SwiftUI macOS counterpart inspired by the st
 - A deliberately narrow ECU connection for a 2011 BMW S 1000 RR using verified read-only requests recovered from the original program
 - RCT1 VIN/identity and RCT2 universal-information reads
 - BMS-KP engine fault-memory reading without fault clearing
-- A checksum-validated current-settings snapshot with pit-limiter engine speed decoded from the 115-byte record
+- A checksum-validated current-settings snapshot with decoded pit-lane limiter, launch control, and shift assistant values
+- An on-demand OBD-II sample of coolant temperature and battery voltage at the ECU, with a copyable diagnostic capture
 - Locked security access, fault clearing, service reset, calibration writes, and every other unverified operation
 - Unit tests for map indexing, validation, reset behaviour, and project-file round trips
 
@@ -22,7 +23,7 @@ This is an independent technical prototype, not BMW software. It does not contai
 ## Requirements
 
 - macOS 14 or later
-- Xcode with Swift 6.2 or later, or a compatible Swift 6.2+ toolchain
+- Full Xcode with Swift 6.2 or later for building and testing
 
 ## Open and run in Xcode
 
@@ -36,18 +37,19 @@ When you close the last application window, the process now exits completely so 
 
 ## Build a reusable macOS app
 
-Double-click `Build App.command`. It compiles, ad-hoc signs, and reveals this application in Finder:
+Double-click `Build App.command`. It uses your selected Xcode installation or falls back to `/Applications/Xcode.app` when the standalone Command Line Tools are selected. The script compiles and signs the app, then reveals `dist/Race Calibration Studio.app` in Finder.
 
-`dist/Race Calibration Studio.app`
-
-You can then double-click that `.app` whenever you want to run the program. Re-running `Build App.command` updates the same bundle.
+Double-click the app to run it. Re-running `Build App.command` updates the same bundle.
 
 ## Build and test from Terminal
 
+Set `DEVELOPER_DIR` to the `Contents/Developer` directory inside your installed Xcode app. Replace `/path/to/Xcode.app` with its actual path, including any custom app name or location.
+
 ```sh
 cd /path/to/rck2formac
-swift test
-swift build
+export DEVELOPER_DIR="/path/to/Xcode.app/Contents/Developer"
+xcrun swift test
+xcrun swift build
 ```
 
 ## Project files
@@ -74,8 +76,19 @@ After the link check succeeds, **Read ECU identification** sends the exact read-
 
 **Read engine faults** sends the original program's BMS-KP fault-memory request: service `18`, data `02 FF FF` (complete frame `84 12 F1 18 02 FF FF 9F`). The positive reply begins with service `58`, followed by a record count and three bytes per record: a big-endian 16-bit code and one BMW status byte. The app displays those exact values and never sends the separate erase service.
 
-**Read current settings** sends the original program's read-only miscellaneous calibration request (service `21`, identifier `6E`, frame `82 12 F1 21 6E 14`). It validates the known 7- or 115-byte record length and shows the complete reply. When the relevant feature bit is set in the long record, the app displays the pit-limiter engine-speed setting in RPM. The adjacent road-speed field is displayed as raw data pending verification of its conversion.
+**Read current settings** sends the original program's read-only miscellaneous calibration request (service `21`, identifier `6E`, frame `82 12 F1 21 6E 14`). It validates the known 7- or 115-byte record length and shows the complete reply. The app displays the shift assistant torque build-up factor, pit-lane RPM limit, and launch control RPM limit and speed threshold when the record includes those fields and their feature bits are set.
+
+### Capture coolant temperature and voltage
+
+1. Connect the same BMW FTDI cable and leave the motorcycle stationary with the engine off, ignition on, and kill switch in **RUN**.
+2. In **Vehicle connection**, scan for the cable if needed. Select **Live values**, click **Read live values**, and confirm.
+3. Use **Copy live capture** after the read finishes, even if a reading is unavailable. The capture shows the planned OBD-II frames, how many bytes the Mac accepted and drained from its serial output, and any reply bytes received.
+4. For a first hardware check, note whether the engine was cold or recently run. Include the dashboard temperature if it displays one and the battery-terminal voltage if you already have a measurement under the same conditions.
+
+The feature takes one sample per click. It uses a separate [ISO 14230-4 fast-init session](https://law.resource.org/pub/us/cfr/ibr/004/iso.14230-4.2000.pdf#page=8) and checks the ECU's advertised standard Mode 01 PIDs before requesting coolant temperature (`05`) or ECU supply voltage (`42`). [ISO 15031-5 PID definitions](https://studylib.net/doc/25827573/iso-15031-5-2006)
+
+The voltage is the supply measured at the ECU and can differ slightly from a measurement across the battery terminals. The decoder has been tested with simulated replies. Availability and timing on the 2011 S 1000 RR need confirmation from a bike capture. [ISO 15031-5, Annex B](https://studylib.net/doc/25827573/iso-15031-5-2006)
 
 ## Safety boundary
 
-The original tool can alter engine, traction-control, suspension, and braking behaviour. This counterpart limits hardware access to session start/stop and explicitly listed read-only requests recovered through static inspection. The service-interval reset stays disabled: it changes stored vehicle data, appears to belong to a different control unit, and no verified reset job was found in the supplied calibration program. Broader ECU support requires a separately verified protocol implementation and hardware validation. Write support must not be enabled merely because the ECU answers.
+The original tool can alter engine, traction-control, suspension, and braking behaviour. This counterpart limits hardware access to session start/stop, the listed BMW read-only requests recovered through static inspection, and the OBD-II reads above. The service-interval reset stays disabled: it changes stored vehicle data, appears to belong to a different control unit, and no verified reset job was found in the supplied calibration program. Broader ECU support requires a separately verified protocol implementation and hardware validation. Write support must not be enabled merely because the ECU answers.

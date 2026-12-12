@@ -3,13 +3,23 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var store: ProjectStore
+    @StateObject private var scanner = FTDIDeviceScanner()
+    @StateObject private var probe = ECULinkProbeController()
+    @State private var selectedDiagnostic: ECULinkProbe.Operation = .linkCheck
 
     var body: some View {
         NavigationSplitView {
-            List(Workspace.allCases, selection: $store.workspace) { workspace in
-                Label(workspace.rawValue, systemImage: workspace.symbol)
-                    .tag(workspace)
+            List(selection: $store.workspace) {
+                Section("Workspace") {
+                    sidebarItem(.overview)
+                    sidebarItem(.calibration)
+                    sidebarItem(.validation)
+                }
+                Section("Motorcycle") {
+                    sidebarItem(.transfer)
+                }
             }
+            .navigationSplitViewColumnWidth(min: 168, ideal: 190, max: 240)
             .navigationTitle("Race Studio")
             .safeAreaInset(edge: .bottom) {
                 OfflineBadge()
@@ -24,7 +34,7 @@ struct ContentView: View {
                 case .calibration:
                     CalibrationWorkspace()
                 case .transfer:
-                    TransferSimulator()
+                    VehicleConnectionView(scanner: scanner, probe: probe, selectedDiagnostic: $selectedDiagnostic)
                 case .validation:
                     ValidationView()
                 }
@@ -35,6 +45,9 @@ struct ContentView: View {
                     Button("Export", systemImage: "square.and.arrow.up") { store.isExporting = true }
                 }
             }
+        }
+        .onChange(of: scanner.selectedDevice) { _, device in
+            probe.selectDevice(device)
         }
         .fileImporter(
             isPresented: $store.isImporting,
@@ -60,6 +73,11 @@ struct ContentView: View {
         }
     }
 
+    private func sidebarItem(_ workspace: Workspace) -> some View {
+        Label(workspace.rawValue, systemImage: workspace.symbol)
+            .tag(workspace)
+    }
+
     private func safeFilename(_ name: String) -> String {
         name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
     }
@@ -67,14 +85,12 @@ struct ContentView: View {
 
 private struct OfflineBadge: View {
     var body: some View {
-        HStack(spacing: 7) {
-            Circle().fill(.green).frame(width: 8, height: 8)
-            Text("ECU writes locked")
-                .font(.caption.weight(.medium))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.green.opacity(0.12), in: Capsule())
-        .help("The app supports a minimal KWP2000 link check; identification, security access, and calibration writes remain locked")
+        Label("Read-only ECU access", systemImage: "lock.shield")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.secondary.opacity(0.10), in: Capsule())
+            .help("Vehicle connection offers the link check and verified ECU reads.")
     }
 }
